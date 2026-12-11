@@ -23,6 +23,7 @@ import com.liferay.portal.kernel.model.User;
 import com.liferay.portal.kernel.portlet.bridges.mvc.MVCRenderCommand;
 import com.liferay.portal.kernel.portlet.bridges.mvc.constants.MVCRenderConstants;
 import com.liferay.portal.kernel.security.permission.PermissionThreadLocal;
+import com.liferay.portal.kernel.security.sso.SSO;
 import com.liferay.portal.kernel.service.CompanyLocalServiceUtil;
 import com.liferay.portal.kernel.service.GroupLocalService;
 import com.liferay.portal.kernel.service.PortletLocalService;
@@ -35,10 +36,14 @@ import com.liferay.portal.kernel.test.rule.AggregateTestRule;
 import com.liferay.portal.kernel.test.util.RandomTestUtil;
 import com.liferay.portal.kernel.test.util.TestPropsValues;
 import com.liferay.portal.kernel.theme.ThemeDisplay;
+import com.liferay.portal.kernel.util.PrefsPropsUtil;
+import com.liferay.portal.kernel.util.PropsKeys;
 import com.liferay.portal.kernel.util.WebKeys;
 import com.liferay.portal.test.rule.Inject;
 import com.liferay.portal.test.rule.LiferayIntegrationTestRule;
 import com.liferay.portal.test.rule.PermissionCheckerMethodTestRule;
+
+import jakarta.portlet.PortletPreferences;
 
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -51,6 +56,11 @@ import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+
+import org.osgi.framework.Bundle;
+import org.osgi.framework.BundleContext;
+import org.osgi.framework.FrameworkUtil;
+import org.osgi.framework.ServiceRegistration;
 
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -74,6 +84,110 @@ public class InviteMemberMVCRenderCommandTest {
 
 	@Test
 	public void testRender() throws Exception {
+		_testRender();
+		_testRenderLoginDialogDisabled();
+		_testRenderLoginRedirectRequired();
+	}
+
+	private void _assertRenderRedirectsToSignIn(
+			String emailAddress, Group group)
+		throws Exception {
+
+		MockLiferayPortletRenderRequest mockLiferayPortletRenderRequest =
+			_getMockLiferayPortletRenderRequest(group, null);
+
+		if (emailAddress != null) {
+			Ticket ticket = _ticketLocalService.addTicket(
+				TestPropsValues.getCompanyId(), Group.class.getName(),
+				group.getGroupId(), DSRTicketConstants.TYPE_INVITE_MEMBER,
+				emailAddress,
+				JSONUtil.put(
+					"emailAddress", emailAddress
+				).toString(),
+				new Date(
+					System.currentTimeMillis() + TimeUnit.HOURS.toMillis(48)),
+				new ServiceContext());
+
+			mockLiferayPortletRenderRequest.addParameter(
+				"ticketKey", ticket.getKey());
+		}
+
+		ThemeDisplay themeDisplay =
+			(ThemeDisplay)mockLiferayPortletRenderRequest.getAttribute(
+				WebKeys.THEME_DISPLAY);
+
+		themeDisplay.setURLSignIn("/c/portal/login");
+
+		MockLiferayPortletRenderResponse mockLiferayPortletRenderResponse =
+			new MockLiferayPortletRenderResponse();
+
+		Assert.assertEquals(
+			MVCRenderConstants.MVC_PATH_VALUE_SKIP_DISPATCH,
+			_mvcRenderCommand.render(
+				mockLiferayPortletRenderRequest,
+				mockLiferayPortletRenderResponse));
+
+		MockHttpServletResponse mockHttpServletResponse =
+			(MockHttpServletResponse)
+				mockLiferayPortletRenderResponse.getHttpServletResponse();
+
+		String redirectedURL = mockHttpServletResponse.getRedirectedUrl();
+
+		Assert.assertTrue(redirectedURL.contains("onboarding"));
+		Assert.assertTrue(
+			redirectedURL.startsWith("/c/portal/login?redirect="));
+	}
+
+	private MockLiferayPortletRenderRequest _getMockLiferayPortletRenderRequest(
+			Group group, User user)
+		throws Exception {
+
+		MockLiferayPortletRenderRequest mockLiferayPortletRenderRequest =
+			new MockLiferayPortletRenderRequest() {
+
+				@Override
+				public Portlet getPortlet() {
+					return _portletLocalService.getPortletById(
+						DSRPortletKeys.DSR_INVITE_MEMBER);
+				}
+
+				@Override
+				public String getPortletName() {
+					return DSRPortletKeys.DSR_INVITE_MEMBER;
+				}
+
+				{
+					Portlet portlet = getPortlet();
+
+					PortletApp portletApp = portlet.getPortletApp();
+
+					portletApp.setSpecMajorVersion(2);
+				}
+			};
+
+		ThemeDisplay themeDisplay = new ThemeDisplay();
+
+		themeDisplay.setCompany(
+			CompanyLocalServiceUtil.fetchCompany(
+				TestPropsValues.getCompanyId()));
+		themeDisplay.setLayout(LayoutTestUtil.addTypePortletLayout(group));
+		themeDisplay.setScopeGroupId(group.getGroupId());
+		themeDisplay.setSiteGroupId(group.getGroupId());
+
+		if (user != null) {
+			themeDisplay.setPermissionChecker(
+				PermissionThreadLocal.getPermissionChecker());
+			themeDisplay.setSignedIn(true);
+			themeDisplay.setUser(user);
+		}
+
+		mockLiferayPortletRenderRequest.setAttribute(
+			WebKeys.THEME_DISPLAY, themeDisplay);
+
+		return mockLiferayPortletRenderRequest;
+	}
+
+	private void _testRender() throws Exception {
 		Group group = _groupLocalService.getGroup(
 			TestPropsValues.getCompanyId(), GroupConstants.GUEST);
 
@@ -252,53 +366,74 @@ public class InviteMemberMVCRenderCommandTest {
 				NoSuchGroupException.class.getName()));
 	}
 
-	private MockLiferayPortletRenderRequest _getMockLiferayPortletRenderRequest(
-			Group group, User user)
-		throws Exception {
+	private void _testRenderLoginDialogDisabled() throws Exception {
+		PortletPreferences portletPreferences = PrefsPropsUtil.getPreferences(
+			TestPropsValues.getCompanyId());
 
-		MockLiferayPortletRenderRequest mockLiferayPortletRenderRequest =
-			new MockLiferayPortletRenderRequest() {
+		try {
+			portletPreferences.setValue(
+				PropsKeys.LOGIN_DIALOG_DISABLED, Boolean.TRUE.toString());
 
-				@Override
-				public Portlet getPortlet() {
-					return _portletLocalService.getPortletById(
-						DSRPortletKeys.DSR_INVITE_MEMBER);
-				}
+			portletPreferences.store();
 
-				@Override
-				public String getPortletName() {
-					return DSRPortletKeys.DSR_INVITE_MEMBER;
-				}
+			Group group = _groupLocalService.getGroup(
+				TestPropsValues.getCompanyId(), GroupConstants.GUEST);
 
-				{
-					Portlet portlet = getPortlet();
+			MockLiferayPortletRenderRequest mockLiferayPortletRenderRequest =
+				_getMockLiferayPortletRenderRequest(group, null);
+			Ticket ticket = _ticketLocalService.addTicket(
+				TestPropsValues.getCompanyId(), Group.class.getName(),
+				group.getGroupId(), DSRTicketConstants.TYPE_INVITE_MEMBER, null,
+				JSONUtil.put(
+					"emailAddress",
+					RandomTestUtil.randomString() + "@liferay.com"
+				).toString(),
+				new Date(
+					System.currentTimeMillis() + TimeUnit.HOURS.toMillis(48)),
+				new ServiceContext());
 
-					PortletApp portletApp = portlet.getPortletApp();
+			mockLiferayPortletRenderRequest.addParameter(
+				"ticketKey", ticket.getKey());
 
-					portletApp.setSpecMajorVersion(2);
-				}
-			};
+			Assert.assertEquals(
+				"/invite_member.jsp",
+				_mvcRenderCommand.render(
+					mockLiferayPortletRenderRequest,
+					new MockLiferayPortletRenderResponse()));
 
-		ThemeDisplay themeDisplay = new ThemeDisplay();
+			User user = TestPropsValues.getUser();
 
-		themeDisplay.setCompany(
-			CompanyLocalServiceUtil.fetchCompany(
-				TestPropsValues.getCompanyId()));
-		themeDisplay.setLayout(LayoutTestUtil.addTypePortletLayout(group));
-		themeDisplay.setScopeGroupId(group.getGroupId());
-		themeDisplay.setSiteGroupId(group.getGroupId());
-
-		if (user != null) {
-			themeDisplay.setPermissionChecker(
-				PermissionThreadLocal.getPermissionChecker());
-			themeDisplay.setSignedIn(true);
-			themeDisplay.setUser(user);
+			_assertRenderRedirectsToSignIn(user.getEmailAddress(), group);
 		}
+		finally {
+			portletPreferences.reset(PropsKeys.LOGIN_DIALOG_DISABLED);
+		}
+	}
 
-		mockLiferayPortletRenderRequest.setAttribute(
-			WebKeys.THEME_DISPLAY, themeDisplay);
+	private void _testRenderLoginRedirectRequired() throws Exception {
+		Bundle bundle = FrameworkUtil.getBundle(
+			InviteMemberMVCRenderCommandTest.class);
 
-		return mockLiferayPortletRenderRequest;
+		BundleContext bundleContext = bundle.getBundleContext();
+
+		ServiceRegistration<SSO> serviceRegistration =
+			bundleContext.registerService(SSO.class, new TestSSO(), null);
+
+		try {
+			Group group = _groupLocalService.getGroup(
+				TestPropsValues.getCompanyId(), GroupConstants.GUEST);
+
+			_assertRenderRedirectsToSignIn(
+				RandomTestUtil.randomString() + "@liferay.com", group);
+			_assertRenderRedirectsToSignIn(null, group);
+
+			User user = TestPropsValues.getUser();
+
+			_assertRenderRedirectsToSignIn(user.getEmailAddress(), group);
+		}
+		finally {
+			serviceRegistration.unregister();
+		}
 	}
 
 	@Inject
@@ -315,5 +450,34 @@ public class InviteMemberMVCRenderCommandTest {
 
 	@Inject
 	private TicketLocalService _ticketLocalService;
+
+	private static class TestSSO implements SSO {
+
+		@Override
+		public String getSessionExpirationRedirectUrl(long companyId) {
+			return null;
+		}
+
+		@Override
+		public String getSignInURL(long companyId, String defaultSignInURL) {
+			return null;
+		}
+
+		@Override
+		public boolean isLoginRedirectRequired(long companyId) {
+			return true;
+		}
+
+		@Override
+		public boolean isRedirectRequired(long companyId) {
+			return false;
+		}
+
+		@Override
+		public boolean isSessionRedirectOnExpire(long companyId) {
+			return false;
+		}
+
+	}
 
 }

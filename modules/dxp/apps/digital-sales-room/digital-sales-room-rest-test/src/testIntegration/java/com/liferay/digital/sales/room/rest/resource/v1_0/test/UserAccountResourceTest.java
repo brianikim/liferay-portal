@@ -55,6 +55,7 @@ import com.liferay.portal.kernel.util.ListUtil;
 import com.liferay.portal.kernel.util.LocaleUtil;
 import com.liferay.portal.kernel.util.MapUtil;
 import com.liferay.portal.kernel.util.PortalUtil;
+import com.liferay.portal.kernel.util.StringUtil;
 import com.liferay.portal.kernel.util.Time;
 import com.liferay.portal.kernel.workflow.WorkflowConstants;
 import com.liferay.portal.test.rule.FeatureFlag;
@@ -163,6 +164,7 @@ public class UserAccountResourceTest extends BaseUserAccountResourceTestCase {
 		_testPostRoomUserAccountWithMembershipExpirationDate();
 		_testPostRoomUserAccountWithPermission();
 		_testPostRoomUserAccountWithSiteAdministrator();
+		_testPostRoomUserAccountWithUppercaseEmailAddress();
 	}
 
 	@Override
@@ -973,6 +975,29 @@ public class UserAccountResourceTest extends BaseUserAccountResourceTestCase {
 						membershipExpirationDate = DateUtil.getTomorrowDate();
 					}
 				}));
+	}
+
+	private void _testPostRoomUserAccountWithUppercaseEmailAddress()
+		throws Exception {
+
+		UserAccount userAccount = randomUserAccount();
+
+		String emailAddress = StringUtil.toUpperCase(
+			RandomTestUtil.randomString() + "@liferay.com");
+
+		userAccount.setEmailAddress(emailAddress);
+
+		testPostRoomUserAccount_addUserAccount(userAccount);
+
+		Assert.assertTrue(
+			ListUtil.exists(
+				_ticketLocalService.getTickets(
+					TestPropsValues.getCompanyId(), Group.class.getName(),
+					_getGroupId(_objectEntry),
+					DSRTicketConstants.TYPE_INVITE_MEMBER),
+				ticket -> Objects.equals(
+					StringUtil.toLowerCase(emailAddress),
+					ticket.getEmailAddress())));
 	}
 
 	private AccountEntry _accountEntry;
