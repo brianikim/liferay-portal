@@ -5,30 +5,20 @@
 
 package com.liferay.digital.sales.room.web.internal.portlet.action;
 
-import com.liferay.account.service.AccountEntryUserRelLocalService;
 import com.liferay.digital.sales.room.constants.DSRPortletKeys;
 import com.liferay.digital.sales.room.constants.DSRTicketConstants;
 import com.liferay.digital.sales.room.web.internal.display.context.InviteMemberDisplayContext;
-import com.liferay.petra.string.StringBundler;
+import com.liferay.digital.sales.room.web.internal.util.InviteMemberUtil;
 import com.liferay.portal.kernel.exception.NoSuchTicketException;
-import com.liferay.portal.kernel.exception.RoleAssignmentException;
 import com.liferay.portal.kernel.json.JSONFactory;
 import com.liferay.portal.kernel.json.JSONObject;
-import com.liferay.portal.kernel.json.JSONUtil;
-import com.liferay.portal.kernel.model.Group;
-import com.liferay.portal.kernel.model.Role;
 import com.liferay.portal.kernel.model.Ticket;
 import com.liferay.portal.kernel.model.User;
-import com.liferay.portal.kernel.model.role.RoleConstants;
 import com.liferay.portal.kernel.portlet.bridges.mvc.BaseTransactionalMVCActionCommand;
 import com.liferay.portal.kernel.portlet.bridges.mvc.MVCActionCommand;
 import com.liferay.portal.kernel.service.GroupLocalService;
-import com.liferay.portal.kernel.service.RoleLocalService;
-import com.liferay.portal.kernel.service.ServiceContext;
 import com.liferay.portal.kernel.service.ServiceContextFactory;
 import com.liferay.portal.kernel.service.TicketLocalService;
-import com.liferay.portal.kernel.service.UserGroupRoleLocalService;
-import com.liferay.portal.kernel.service.UserLocalService;
 import com.liferay.portal.kernel.service.UserService;
 import com.liferay.portal.kernel.servlet.SessionErrors;
 import com.liferay.portal.kernel.servlet.SessionMessages;
@@ -42,12 +32,9 @@ import com.liferay.portal.kernel.util.PropsValues;
 import com.liferay.portal.kernel.util.Validator;
 import com.liferay.portal.kernel.util.WebKeys;
 import com.liferay.portal.kernel.workflow.WorkflowConstants;
-import com.liferay.portal.liveusers.LiveUsers;
 
 import jakarta.portlet.ActionRequest;
 import jakarta.portlet.ActionResponse;
-
-import java.util.Date;
 
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -98,17 +85,14 @@ public class InviteMemberMVCActionCommand
 			WebKeys.PORTLET_DISPLAY_CONTEXT,
 			inviteDigitalSalesRoomRoomUserDisplayContext);
 
-		Date membershipExpirationDate = null;
-
-		if (!jsonObject.isNull("membershipExpirationDate")) {
-			membershipExpirationDate = new Date(
-				jsonObject.getLong("membershipExpirationDate"));
-		}
-
 		User user = _addUser(
-			jsonObject.getLong("accountEntryId"), actionRequest,
-			ticket.getClassPK(), jsonObject.getString("emailAddress"),
-			membershipExpirationDate, jsonObject.getString("roleKey"));
+			actionRequest, jsonObject.getString("emailAddress"));
+
+		ticket = _ticketLocalService.fetchTicket(ticket.getTicketId());
+
+		if (ticket != null) {
+			InviteMemberUtil.addMember(ticket, user);
+		}
 
 		if (user.getStatus() == WorkflowConstants.STATUS_APPROVED) {
 			SessionMessages.add(
@@ -121,15 +105,10 @@ public class InviteMemberMVCActionCommand
 				user.getEmailAddress());
 		}
 
-		_ticketLocalService.deleteTicket(ticket);
-
 		sendRedirect(actionRequest, actionResponse);
 	}
 
-	private User _addUser(
-			long accountEntryId, ActionRequest actionRequest,
-			long digitalSalesRoomId, String emailAddress,
-			Date membershipExpirationDate, String roleKey)
+	private User _addUser(ActionRequest actionRequest, String emailAddress)
 		throws Exception {
 
 		ThemeDisplay themeDisplay = (ThemeDisplay)actionRequest.getAttribute(
@@ -150,7 +129,7 @@ public class InviteMemberMVCActionCommand
 			password2 = ParamUtil.getString(actionRequest, "password2");
 		}
 
-		User user = _userService.addUser(
+		return _userService.addUser(
 			themeDisplay.getCompanyId(), autoPassword, password1, password2,
 			false, ParamUtil.getString(actionRequest, "screenName"),
 			emailAddress,
@@ -165,46 +144,6 @@ public class InviteMemberMVCActionCommand
 			null, null, false,
 			ServiceContextFactory.getInstance(
 				User.class.getName(), actionRequest));
-
-		_userLocalService.addGroupUser(digitalSalesRoomId, user.getUserId());
-
-		if (accountEntryId > 0) {
-			_accountEntryUserRelLocalService.addAccountEntryUserRel(
-				accountEntryId, user.getUserId());
-		}
-
-		if (Validator.isNotNull(roleKey)) {
-			Role role = _roleLocalService.fetchRole(
-				themeDisplay.getCompanyId(), roleKey);
-
-			if (role.getType() != RoleConstants.TYPE_SITE) {
-				throw new RoleAssignmentException(
-					StringBundler.concat(
-						"Role type ",
-						RoleConstants.getTypeLabel(role.getType()), " is not ",
-						RoleConstants.getTypeLabel(RoleConstants.TYPE_SITE)));
-			}
-
-			_userGroupRoleLocalService.addUserGroupRoles(
-				user.getUserId(), digitalSalesRoomId,
-				new long[] {role.getRoleId()});
-		}
-
-		LiveUsers.joinGroup(
-			themeDisplay.getCompanyId(), digitalSalesRoomId, user.getUserId());
-
-		if (membershipExpirationDate != null) {
-			_ticketLocalService.addTicket(
-				themeDisplay.getCompanyId(), Group.class.getName(),
-				digitalSalesRoomId, DSRTicketConstants.TYPE_EXPIRE_MEMBERSHIP,
-				null,
-				JSONUtil.put(
-					"userId", user.getUserId()
-				).toString(),
-				membershipExpirationDate, new ServiceContext());
-		}
-
-		return user;
 	}
 
 	private Ticket _getTicket(ActionRequest actionRequest) {
@@ -232,9 +171,6 @@ public class InviteMemberMVCActionCommand
 	}
 
 	@Reference
-	private AccountEntryUserRelLocalService _accountEntryUserRelLocalService;
-
-	@Reference
 	private GroupLocalService _groupLocalService;
 
 	@Reference
@@ -244,16 +180,7 @@ public class InviteMemberMVCActionCommand
 	private Portal _portal;
 
 	@Reference
-	private RoleLocalService _roleLocalService;
-
-	@Reference
 	private TicketLocalService _ticketLocalService;
-
-	@Reference
-	private UserGroupRoleLocalService _userGroupRoleLocalService;
-
-	@Reference
-	private UserLocalService _userLocalService;
 
 	@Reference
 	private UserService _userService;

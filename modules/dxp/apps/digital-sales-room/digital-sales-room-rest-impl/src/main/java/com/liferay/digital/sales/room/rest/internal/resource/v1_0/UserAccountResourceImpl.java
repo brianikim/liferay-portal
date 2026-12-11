@@ -55,6 +55,7 @@ import com.liferay.portal.kernel.theme.ThemeDisplay;
 import com.liferay.portal.kernel.util.HashMapBuilder;
 import com.liferay.portal.kernel.util.MapUtil;
 import com.liferay.portal.kernel.util.Portal;
+import com.liferay.portal.kernel.util.StringUtil;
 import com.liferay.portal.kernel.util.Validator;
 import com.liferay.portal.kernel.util.WebKeys;
 import com.liferay.portal.liveusers.LiveUsers;
@@ -268,7 +269,8 @@ public class UserAccountResourceImpl extends BaseUserAccountResourceImpl {
 
 		Ticket ticket = _ticketLocalService.addTicket(
 			companyId, Group.class.getName(), group.getGroupId(),
-			DSRTicketConstants.TYPE_INVITE_MEMBER, null,
+			DSRTicketConstants.TYPE_INVITE_MEMBER,
+			StringUtil.toLowerCase(userAccount.getEmailAddress()),
 			JSONUtil.put(
 				"accountEntryId", accountEntryId
 			).put(

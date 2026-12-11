@@ -11,9 +11,12 @@ import com.liferay.digital.sales.room.web.internal.display.context.InviteMemberD
 import com.liferay.login.web.constants.LoginPortletKeys;
 import com.liferay.object.model.ObjectEntry;
 import com.liferay.object.service.ObjectEntryLocalService;
+import com.liferay.osgi.service.tracker.collections.list.ServiceTrackerList;
+import com.liferay.osgi.service.tracker.collections.list.ServiceTrackerListFactory;
 import com.liferay.petra.reflect.ReflectionUtil;
 import com.liferay.portal.kernel.exception.NoSuchGroupException;
 import com.liferay.portal.kernel.exception.NoSuchTicketException;
+import com.liferay.portal.kernel.exception.PortalException;
 import com.liferay.portal.kernel.json.JSONFactory;
 import com.liferay.portal.kernel.json.JSONObject;
 import com.liferay.portal.kernel.model.Group;
@@ -24,16 +27,17 @@ import com.liferay.portal.kernel.portlet.bridges.mvc.MVCRenderCommand;
 import com.liferay.portal.kernel.portlet.bridges.mvc.constants.MVCRenderConstants;
 import com.liferay.portal.kernel.portlet.url.builder.PortletURLBuilder;
 import com.liferay.portal.kernel.security.permission.ActionKeys;
+import com.liferay.portal.kernel.security.sso.SSO;
 import com.liferay.portal.kernel.service.GroupLocalService;
 import com.liferay.portal.kernel.service.TicketLocalService;
 import com.liferay.portal.kernel.service.UserLocalService;
 import com.liferay.portal.kernel.service.permission.GroupPermissionUtil;
 import com.liferay.portal.kernel.servlet.SessionErrors;
 import com.liferay.portal.kernel.theme.ThemeDisplay;
+import com.liferay.portal.kernel.util.HttpComponentsUtil;
 import com.liferay.portal.kernel.util.MapUtil;
 import com.liferay.portal.kernel.util.ParamUtil;
 import com.liferay.portal.kernel.util.Portal;
-import com.liferay.portal.kernel.util.PortalUtil;
 import com.liferay.portal.kernel.util.Validator;
 import com.liferay.portal.kernel.util.WebKeys;
 import com.liferay.portal.kernel.workflow.WorkflowConstants;
@@ -43,9 +47,13 @@ import jakarta.portlet.PortletRequest;
 import jakarta.portlet.RenderRequest;
 import jakarta.portlet.RenderResponse;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.osgi.framework.BundleContext;
+import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
+import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
 
 /**
@@ -84,19 +92,11 @@ public class InviteMemberMVCRenderCommand implements MVCRenderCommand {
 
 				HttpServletResponse httpServletResponse =
 					_portal.getHttpServletResponse(renderResponse);
-				Group group = themeDisplay.getSiteGroup();
 
 				httpServletResponse.sendRedirect(
-					PortletURLBuilder.create(
-						PortletURLFactoryUtil.create(
-							_portal.getHttpServletRequest(renderRequest),
-							LoginPortletKeys.LOGIN,
-							PortalUtil.getPlidFromPortletId(
-								group.getGroupId(), LoginPortletKeys.LOGIN),
-							PortletRequest.RENDER_PHASE)
-					).setRedirect(
-						group.getDisplayURL(themeDisplay) + "/onboarding"
-					).buildString());
+					_getLoginURL(
+						themeDisplay.getSiteGroup(), renderRequest,
+						themeDisplay));
 
 				return MVCRenderConstants.MVC_PATH_VALUE_SKIP_DISPATCH;
 			}
@@ -143,7 +143,9 @@ public class InviteMemberMVCRenderCommand implements MVCRenderCommand {
 			User user = _userLocalService.fetchUserByEmailAddress(
 				ticket.getCompanyId(), emailAddress);
 
-			if (user == null) {
+			if (!_isSSOLoginRedirectRequired(ticket.getCompanyId()) &&
+				(user == null)) {
+
 				InviteMemberDisplayContext
 					inviteDigitalSalesRoomRoomUserDisplayContext =
 						new InviteMemberDisplayContext(
@@ -162,22 +164,48 @@ public class InviteMemberMVCRenderCommand implements MVCRenderCommand {
 				_portal.getHttpServletResponse(renderResponse);
 
 			httpServletResponse.sendRedirect(
-				PortletURLBuilder.create(
-					PortletURLFactoryUtil.create(
-						_portal.getHttpServletRequest(renderRequest),
-						LoginPortletKeys.LOGIN,
-						PortalUtil.getPlidFromPortletId(
-							group.getGroupId(), LoginPortletKeys.LOGIN),
-						PortletRequest.RENDER_PHASE)
-				).setRedirect(
-					group.getDisplayURL(themeDisplay) + "/onboarding"
-				).buildString());
+				_getLoginURL(group, renderRequest, themeDisplay));
 
 			return MVCRenderConstants.MVC_PATH_VALUE_SKIP_DISPATCH;
 		}
 		catch (Exception exception) {
 			return ReflectionUtil.throwException(exception);
 		}
+	}
+
+	@Activate
+	protected void activate(BundleContext bundleContext) {
+		_serviceTrackerList = ServiceTrackerListFactory.open(
+			bundleContext, SSO.class);
+	}
+
+	@Deactivate
+	protected void deactivate() {
+		_serviceTrackerList.close();
+	}
+
+	private String _getLoginURL(
+			Group group, RenderRequest renderRequest, ThemeDisplay themeDisplay)
+		throws PortalException {
+
+		HttpServletRequest httpServletRequest = _portal.getHttpServletRequest(
+			renderRequest);
+		String redirect = group.getDisplayURL(themeDisplay) + "/onboarding";
+
+		if (_portal.isLoginRedirectRequired(httpServletRequest)) {
+			return HttpComponentsUtil.setParameter(
+				themeDisplay.getURLSignIn(), "redirect", redirect);
+		}
+
+		return PortletURLBuilder.create(
+			PortletURLFactoryUtil.create(
+				httpServletRequest, LoginPortletKeys.LOGIN,
+				_portal.getPlidFromPortletId(
+					group.getGroupId(), LoginPortletKeys.LOGIN),
+				PortletRequest.RENDER_PHASE)
+		).setRedirect(
+			redirect
+		).buildString();
 	}
 
 	private Ticket _getTicket(String ticketKey) {
@@ -202,6 +230,16 @@ public class InviteMemberMVCRenderCommand implements MVCRenderCommand {
 		return null;
 	}
 
+	private boolean _isSSOLoginRedirectRequired(long companyId) {
+		for (SSO sso : _serviceTrackerList) {
+			if (sso.isLoginRedirectRequired(companyId)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	@Reference
 	private GroupLocalService _groupLocalService;
 
@@ -213,6 +251,8 @@ public class InviteMemberMVCRenderCommand implements MVCRenderCommand {
 
 	@Reference
 	private Portal _portal;
+
+	private ServiceTrackerList<SSO> _serviceTrackerList;
 
 	@Reference
 	private TicketLocalService _ticketLocalService;
